@@ -191,6 +191,10 @@ function evaluateCore(c: Coin, slot: number, tier: number): Candidate | null {
   if (c.complete || c.bornSlot === null || holdings.has(c.mint) || pendingBuys.has(c.mint)) return null;
   if (attempted.has(c.mint) || roundTripped.has(c.mint)) return null;
   const price = priceOf(c);
+  // Guardrail: reject non-finite reserve/price values (e.g. an absurd
+  // reserve figure overflowing Number) instead of letting NaN/Infinity
+  // slip past the comparisons below, where they would read as "pass".
+  if (!Number.isFinite(price) || !Number.isFinite(c.realQuote) || !Number.isFinite(c.peakPrice)) return null;
   if (price <= 0 || c.peakPrice <= 0) return null;
   const age = slot - c.bornSlot;
   const pullback = price / c.peakPrice - 1;
@@ -231,6 +235,7 @@ function evaluateQualifier(c: Coin, slot: number, elapsedFrac: number): Candidat
   if (c.complete || c.bornSlot === null || holdings.has(c.mint) || pendingBuys.has(c.mint)) return null;
   if (attempted.has(c.mint) || roundTripped.has(c.mint)) return null;
   const age = slot - c.bornSlot;
+  if (!Number.isFinite(c.realQuote) || !Number.isFinite(priceOf(c))) return null;
   if (c.realQuote < QUAL_MIN_RESERVE || c.realQuote > 95) return null;
   if (c.trades < 25 || age < 300) return null;
   const fast = flowBetween(c, slot - FAST_SLOTS, slot);
@@ -240,7 +245,10 @@ function evaluateQualifier(c: Coin, slot: number, elapsedFrac: number): Candidat
   const upFast = ago > 0 ? priceOf(c) / ago - 1 : 0;
   if (upFast < -0.15 || upFast > 0.35) return null;
   const stake = Math.min(QUAL_AMOUNT, c.realQuote * 0.009);
-  if (stake < 0.011) return null;
+  // Never queue a qualifier clip the account cannot actually pay for:
+  // a guaranteed-fail buy only burns a pacing slot and a round trip
+  // through the fill handler. (Core stakes are already cash-capped.)
+  if (stake < 0.011 || cashSol < stake) return null;
   const score = fast.buyShare + Math.min(1, fast.buyers / 20) * 0.3 + Math.min(0.2, upFast);
   return { coin: c, score, stakeSol: stake };
 }
